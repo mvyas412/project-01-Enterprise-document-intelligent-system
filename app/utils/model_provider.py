@@ -26,6 +26,9 @@ class ModelProvider:
             if self.provider == "openai":
                 from langchain_openai import ChatOpenAI
 
+                if self.settings.openai_chat_model == "gpt-6-luna":
+                    # Luna defaults to medium reasoning, which disallows temperature.
+                    generation.pop("temperature")
                 self._model = ChatOpenAI(
                     model=self.settings.openai_chat_model,
                     api_key=self.settings.openai_api_key,

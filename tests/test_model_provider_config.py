@@ -1,11 +1,14 @@
+import json
 import os
 import unittest
 from dataclasses import replace
+from functools import partial
 from unittest.mock import patch
 
 import httpx
 from google.genai.errors import ClientError as GeminiClientError
 from groq import RateLimitError as GroqRateLimit
+from langchain_openai import ChatOpenAI
 from openai import RateLimitError as OpenAIRateLimit
 
 from app.config.config import Settings
@@ -86,6 +89,38 @@ class ModelProviderConfigTests(unittest.TestCase):
                 self.assertEqual(getattr(model, "request_timeout", getattr(model, "timeout", None)), 23)
                 retries = model.max_retries - 1 if provider == "google" else model.max_retries
                 self.assertEqual(retries, 2)
+
+    def test_openai_omits_temperature_only_for_luna(self):
+        payloads = []
+
+        def reply(request):
+            payload = json.loads(request.content)
+            payloads.append(payload)
+            return httpx.Response(200, json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 1,
+                "model": payload["model"],
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Test reply"},
+                    "finish_reason": "stop",
+                }],
+            })
+
+        for name, expected_temperature in (("gpt-6-luna", None), ("gpt-4.1-mini", 0.2)):
+            settings = Settings(
+                llm_provider="openai", openai_chat_model=name, openai_api_key="test", model_temperature=0.2,
+            )
+            with self.subTest(model=name), httpx.Client(transport=httpx.MockTransport(reply), trust_env=False) as client:
+                with patch("langchain_openai.ChatOpenAI", side_effect=partial(ChatOpenAI, http_client=client)):
+                    ModelProvider(settings).model.invoke("Test prompt")
+                payload = payloads.pop()
+                self.assertEqual(payload["model"], name)
+                if expected_temperature is None:
+                    self.assertNotIn("temperature", payload)
+                else:
+                    self.assertEqual(payload["temperature"], expected_temperature)
 
     def test_rate_limit_errors_are_provider_neutral(self):
         response = httpx.Response(429, request=httpx.Request("POST", "https://example.test"))

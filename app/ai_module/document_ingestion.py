@@ -137,6 +137,8 @@ class HuggingFaceEmbeddings:
 
 def make_embedder(settings: Settings) -> Embedder:
     """Build the configured embedding provider."""
+    if settings.embedding_provider == "fastembed":
+        return LocalHuggingFaceEmbeddings()
     if settings.embedding_provider == "huggingface":
         return HuggingFaceEmbeddings(settings.huggingface_embedding_model, settings.huggingface_token)
     from langchain_google_genai import GoogleGenerativeAIEmbeddings

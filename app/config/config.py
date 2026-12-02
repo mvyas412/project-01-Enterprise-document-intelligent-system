@@ -166,8 +166,8 @@ class Settings:
             raise ValueError("LLM_PROVIDER must be google, groq or openai")
         if self.chat_provider not in ("google", "groq", "openai"):
             raise ValueError("CHAT_LLM_PROVIDER must be google, groq or openai")
-        if self.embedding_provider not in ("google", "huggingface"):
-            raise ValueError("EMBEDDING_PROVIDER must be google or huggingface")
+        if self.embedding_provider not in ("google", "huggingface", "fastembed"):
+            raise ValueError("EMBEDDING_PROVIDER must be google, huggingface or fastembed")
         if self.vector_backend != "chroma":
             raise ValueError("VECTOR_BACKEND must be chroma")
         if "google" in (self.llm_provider, self.chat_provider, self.embedding_provider):

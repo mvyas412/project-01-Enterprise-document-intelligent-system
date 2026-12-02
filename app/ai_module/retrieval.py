@@ -38,7 +38,9 @@ class IndexService:
         """Initializes IndexService and stores its dependencies, settings, and runtime state."""
         self.warehouse = warehouse
         self.embedder = embedder
-        self.local_embedder = LocalHuggingFaceEmbeddings()
+        self.local_embedder = (
+            embedder if settings.embedding_provider == "fastembed" else LocalHuggingFaceEmbeddings()
+        )
         self.settings = settings
         self._chroma = None
         self._client_lock = Lock()
@@ -50,14 +52,22 @@ class IndexService:
     def _check_index(self, manifest: SessionManifest) -> str:
         """Checks stored index backend and embedding profile against current settings."""
         provider = self.settings.embedding_provider
+        if manifest["documents"] and manifest.get("vector_backend") != "chroma":
+            raise HTTPException(409, "This session uses an old index. Load the documents in a new session.")
+        stored_profile = manifest.get("embedding_profile")
+        if provider == "fastembed":
+            if manifest["documents"] and stored_profile != LOCAL_EMBEDDING_PROFILE:
+                raise HTTPException(
+                    409,
+                    "This knowledge base requires its original embedding provider. "
+                    "Select that provider or create a new knowledge base for FastEmbed.",
+                )
+            return LOCAL_EMBEDDING_PROFILE
         profile = (
             f"huggingface-hosted:{self.settings.huggingface_embedding_model}"
             if provider == "huggingface"
             else f"google:{self.settings.google_embedding_model}"
         )
-        if manifest["documents"] and manifest.get("vector_backend") != "chroma":
-            raise HTTPException(409, "This session uses an old index. Load the documents in a new session.")
-        stored_profile = manifest.get("embedding_profile")
         if stored_profile == LOCAL_EMBEDDING_PROFILE and provider == "huggingface":
             return stored_profile
         if stored_profile not in (None, profile):

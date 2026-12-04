@@ -35,6 +35,29 @@ class LocalCrossEncoder:
             for logit in logits
         ]
 
+    def truncated_passages(self, question: str, passages: list[str]) -> set[int]:
+        """Return the input positions whose passage tokens were clipped during scoring."""
+        from tokenizers import Tokenizer
+
+        if self._encoder is None:
+            return set()
+        backend = self._encoder.model
+        pairs = [(question, passage) for passage in passages]
+        scored = backend.tokenize(pairs)
+        overflowing = [i for i, encoding in enumerate(scored) if encoding.overflowing]
+        if not overflowing:
+            return set()
+
+        # Keep the shared scoring tokenizer unchanged and distinguish passage loss from query-only overflow.
+        tokenizer = Tokenizer.from_str(backend.tokenizer.to_str())
+        tokenizer.no_truncation()
+        tokenizer.no_padding()
+        full = tokenizer.encode_batch([pairs[i] for i in overflowing])
+        return {
+            i for i, encoding in zip(overflowing, full, strict=True)
+            if scored[i].sequence_ids.count(1) < encoding.sequence_ids.count(1)
+        }
+
 
 class CohereReranker:
     def __init__(self, model: str, key: str, timeout: int):

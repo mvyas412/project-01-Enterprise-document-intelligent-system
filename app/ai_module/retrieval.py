@@ -26,7 +26,7 @@ from app.ai_module.document_ingestion import (
     parse_bytes,
 )
 from app.ai_module.lexical_index import LexicalIndex, reciprocal_rank_fusion
-from app.ai_module.reranking import create_reranker
+from app.ai_module.reranking import LocalCrossEncoder, create_reranker
 from app.services.session_storage import IndexedDocument, SessionManifest, SessionStorage
 
 logger = get_logger(LOGGER_NAME)
@@ -473,7 +473,7 @@ class IndexService:
         lexical_index = self._sync_lexical(manifest)
         lexical = lexical_index.search(question, self.settings.retrieval_lexical_candidates)
         candidates = reciprocal_rank_fusion(dense, lexical)
-        ranked, rerank_status = self._rerank(question, candidates)
+        ranked, rerank_status = self._rerank(question, candidates, dense=dense, lexical=lexical, k=k)
         hits = [{**hit, "score": round(hit["score"], 6)} for hit in ranked[:k]]
         logger.info(
             "hybrid_retrieval_completed", message="Combined semantic and keyword matches and selected context for the answer.",
@@ -485,7 +485,9 @@ class IndexService:
                 self._search_cache[key] = tuple(hit.copy() for hit in hits)
         return hits
 
-    def _rerank(self, question: str, candidates: list[dict]) -> tuple[list[dict], str]:
+    def _rerank(
+        self, question: str, candidates: list[dict], *, dense: list[dict], lexical: list[dict], k: int,
+    ) -> tuple[list[dict], str]:
         if self.reranker is None or not candidates:
             return candidates, "skipped"
         if monotonic() < self._retry_reranker_at:
@@ -501,11 +503,36 @@ class IndexService:
                 reranker=self.settings.retrieval_reranker, error_type=type(error).__name__,
             )
             return candidates, "fallback"
+        floor = self.settings.retrieval_reranker_min_score
         ranked = [
             {**hit, "score": score} for hit, score in zip(candidates, scores)
-            if score >= self.settings.retrieval_reranker_min_score
+            if score >= floor
         ]
-        return sorted(ranked, key=lambda hit: hit["score"], reverse=True), "completed"
+        ranked.sort(key=lambda hit: hit["score"], reverse=True)
+        remaining = min(k, 2) - len(ranked)
+        if remaining <= 0 or not isinstance(self.reranker, LocalCrossEncoder):
+            return ranked, "completed"
+
+        # Fusion already deduplicates chunks. Only consider rejected hits corroborated by both searches.
+        dense_ids = {hit["chunk_id"] for hit in dense}
+        keyword_ids = {hit["chunk_id"] for hit in lexical[:2]}
+        eligible = [
+            i for i, hit in enumerate(candidates[:3])
+            if scores[i] < floor and hit["chunk_id"] in dense_ids and hit["chunk_id"] in keyword_ids
+        ]
+        if not eligible:
+            return ranked, "completed"
+        try:
+            truncated = self.reranker.truncated_passages(question, [candidates[i]["text"] for i in eligible])
+        except Exception as error:
+            logger.warning("reranker_truncation_check_failed", error_type=type(error).__name__)
+            return ranked, "completed"
+        supplements = [
+            {**candidates[i], "score": scores[i]} for position, i in enumerate(eligible) if position in truncated
+        ][:remaining]
+        if supplements:
+            logger.info("retrieval_context_supplemented", added_chunks=len(supplements))
+        return ranked + supplements, "completed"
 
     def _search_chroma(
         self, sid: str, manifest: SessionManifest, question: str, embedder: Embedder
